@@ -10,7 +10,7 @@ DEST=/opt/flightboard
 
 apt-get update
 # build-essential and rsync are not on a minimal Lite image; the LED library is compiled from source
-apt-get install -y build-essential rsync python3-dev python3-venv python3-pil python3-flask cython3 cmake git avahi-daemon network-manager
+apt-get install -y build-essential rsync python3-dev python3-venv python3-pil python3-flask cython3 cmake git avahi-daemon network-manager iw dnsmasq-base
 
 # Copy the app. No --delete, so re-running this on a configured unit never removes its settings, counters or logos.
 mkdir -p "$DEST"
@@ -33,7 +33,9 @@ if [ "$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)" -lt 1500 ]; then
   chmod 600 "$SWAPF"; mkswap "$SWAPF" >/dev/null; swapon "$SWAPF"
   trap 'swapoff "$SWAPF" 2>/dev/null || true; rm -f "$SWAPF"' EXIT
 fi
-CMAKE_BUILD_PARALLEL_LEVEL=1 "$DEST/.venv/bin/pip" install git+https://github.com/hzeller/rpi-rgb-led-matrix
+# (Skipped on a re-run: it takes a long time, and the library is already there.)
+"$DEST/.venv/bin/python" -c "import rgbmatrix" 2>/dev/null || \
+  CMAKE_BUILD_PARALLEL_LEVEL=1 "$DEST/.venv/bin/pip" install git+https://github.com/hzeller/rpi-rgb-led-matrix
 
 # The matrix library refuses to run with the onboard sound module loaded
 CFG=/boot/firmware/config.txt; [ -f "$CFG" ] || CFG=/boot/config.txt
@@ -49,7 +51,14 @@ grep -q isolcpus "$CMD" || sed -i '1 s/$/ isolcpus=domain,managed_irq,3 nohz_ful
 
 install -m 644 "$DEST"/deploy/flightboard-display.service /etc/systemd/system/
 install -m 644 "$DEST"/deploy/flightboard-web.service /etc/systemd/system/
+install -m 644 "$DEST"/deploy/flightboard-wifi.service /etc/systemd/system/
+
+# Setup hotspot: while it is up, answer every DNS lookup with the board's own address, so a phone's
+# "is this Wi-Fi online?" check lands on the setup page and offers to open it. Only applies to the hotspot.
+mkdir -p /etc/NetworkManager/dnsmasq-shared.d
+echo 'address=/#/10.42.0.1' > /etc/NetworkManager/dnsmasq-shared.d/flightboard-captive.conf
+
 systemctl daemon-reload
-systemctl enable flightboard-display flightboard-web avahi-daemon
+systemctl enable flightboard-display flightboard-web flightboard-wifi avahi-daemon
 
 echo "Done. Reboot now:  sudo reboot"

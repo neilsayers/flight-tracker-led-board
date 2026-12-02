@@ -110,6 +110,29 @@ Use the smallest card you can for the master (8-16GB), so the image is quick to 
 
 Tell the recipient: if the screen shows `Waiting for Wi-Fi...`, the Wi-Fi isn't right. If it shows an address after boot, that's where the settings page lives.
 
+### Wi-Fi setup hotspot (for people who can't use SSH)
+
+If the board can't join any Wi-Fi (a new owner, a new router, a wrong password), it makes its own network after about a minute and tells the owner how to use it on the LED screen:
+
+```
+Wi-Fi setup
+Join this Wi-Fi:
+FlightBoard-AB12
+Password:
+flightboard
+```
+
+1. On a phone, join `FlightBoard-XXXX` with the password shown (it is always `flightboard`; the hotspot only exists while the board is offline).
+2. A "sign in to Wi-Fi" page should pop up by itself. If it doesn't, open any web address, or go to `http://10.42.0.1`.
+3. Pick the home Wi-Fi from the list (or choose "Another network" for a hidden one), type its password, press **Connect**.
+4. The board drops the hotspot and joins that network. The phone loses the board's Wi-Fi at that moment, which is normal. When the screen shows aircraft or the time, it's done.
+
+If the password was wrong, the screen says `Couldn't join Wi-Fi` and the hotspot comes back for another try. A brand-new board with no saved network starts the hotspot after about 15 seconds. A board that already has networks saved waits 90 seconds at power-on (so it doesn't start a hotspot just because the router is still starting up), and while the hotspot is up and nobody is connected to it, it quietly retries the saved networks every few minutes.
+
+It runs as a third service, `flightboard-wifi`. To test it without moving house, turn off your router's Wi-Fi (or take the saved network away with `sudo nmcli connection delete "<name>"`) and wait.
+
+The hotspot and your home Wi-Fi share one radio, so a board can't be on both at once. The Wi-Fi form on the main settings page is still there for moving a working board to another network.
+
 ## Personal touches and flight tracking
 
 On the settings page:
@@ -125,7 +148,7 @@ The settings page has Fast (10 s), Medium (20 s) and Slow (30 s). The default is
 
 All in `config.json` (`/opt/flightboard/config.json` on the Pi), edited through the settings page. The display notices changes within a second. Not on the page, edit the file: `hardware.*`, `poll_secs`.
 
-The Wi-Fi form on the settings page switches the board to a new network using NetworkManager. If the details are wrong the board can drop offline, and then it needs SSH or a screen and keyboard to recover. It's meant for moving house, not for experiments.
+The Wi-Fi form on the settings page switches the board to a new network using NetworkManager. If the details are wrong the board drops offline, but after about a minute it starts the setup hotspot (see above) so the owner can fix it from a phone.
 
 ## Troubleshooting
 

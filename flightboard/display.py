@@ -20,7 +20,7 @@ from typing import Optional
 
 from PIL import Image
 
-from . import config, data, tracker
+from . import config, data, tracker, wifi
 from . import easter
 from .clock import effective_brightness
 from .render import Renderer, led_look, slide
@@ -386,9 +386,12 @@ def main(argv=None):
             offline = failures >= OFFLINE_AFTER
             fresh = ac is not None and (frame_start - last_ok) < STALE_SECS
 
+            setup_lines = wifi.lines_for_display(wifi.read_state())
             try:
-                if booting:
-                    lines = ["Flight Board", f"{host}.local", ip or "Waiting for Wi-Fi...", "Settings on that address"]
+                if setup_lines:   # the Wi-Fi setup hotspot is up: tell the owner how to use it
+                    key, img = "wifi:" + "|".join(setup_lines), renderer.message(setup_lines)
+                elif booting:
+                    lines =["Flight Board", f"{host}.local", ip or "Waiting for Wi-Fi...", "Settings on that address"]
                     if (cfg.get("greeting") or "").strip():
                         lines = [cfg["greeting"].strip()] + lines[:3]
                     key, img = "boot", renderer.message(lines)

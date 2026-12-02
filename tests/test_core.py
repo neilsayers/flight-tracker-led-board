@@ -1,5 +1,6 @@
 import datetime as dt
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -699,6 +700,225 @@ class Web(unittest.TestCase):
     def test_wifi_validation(self):
         r = self.client.post("/wifi", data={"ssid": "", "password": "x"})
         self.assertTrue(b"1-32" in r.data or b"NetworkManager" in r.data)  # rejected either way, nothing run
+
+
+class WifiSetup(unittest.TestCase):
+    """The setup hotspot: parsing, the files it shares with the web server, and the watcher's timing."""
+
+    def setUp(self):
+        from flightboard import wifi
+        self.wifi, self.tmp = wifi, tempfile.TemporaryDirectory()
+        self._run_dir, wifi.RUN_DIR = wifi.RUN_DIR, Path(self.tmp.name)
+        self._saved = {n: getattr(wifi, n) for n in ("connected_to_network", "has_saved_networks", "scan", "start_hotspot",
+                                                    "stop_hotspot", "join_network", "hotspot_in_use", "nmcli")}
+        self.calls, self.net = [], {"connected": False, "saved": True, "in_use": False, "join_ok": True}
+        wifi.connected_to_network = lambda: self.net["connected"]
+        wifi.has_saved_networks = lambda: self.net["saved"]
+        wifi.hotspot_in_use = lambda: self.net["in_use"]
+        wifi.scan = lambda: [{"ssid": "Home", "signal": 80, "secure": True}]
+        wifi.start_hotspot = lambda: self.calls.append("start") or True
+        wifi.stop_hotspot = lambda: self.calls.append("stop")
+        wifi.nmcli = lambda *a, **k: self.calls.append("nmcli " + " ".join(a))
+
+        def join(ssid, pw, hidden=False):
+            self.calls.append(f"join {ssid}")
+            self.net["connected"] = self.net["join_ok"]
+            return self.net["join_ok"]
+        wifi.join_network = join
+        self.now = 1000.0
+        self.watcher = wifi.Watcher(clock=lambda: self.now, sleep=lambda s: setattr(self, "now", self.now + s))
+
+    def tearDown(self):
+        for n, f in self._saved.items():
+            setattr(self.wifi, n, f)
+        self.wifi.RUN_DIR = self._run_dir
+        self.tmp.cleanup()
+
+    def advance(self, secs):
+        self.now += secs
+        self.watcher.step()
+
+    def test_parse_scan(self):
+        text = ("Home\\:5G:81:WPA2\nCafe:60:\nHome\\:5G:40:WPA2\n:70:WPA2\nFlightBoard-AB12:90:WPA2\nNeighbour:55:WPA2 WPA3\n")
+        nets = self.wifi.parse_scan(text)
+        self.assertEqual([n["ssid"] for n in nets], ["Home:5G", "Cafe", "Neighbour"])  # strongest first, no blanks, no ourselves
+        self.assertEqual(nets[0]["signal"], 81)  # duplicate keeps the stronger one
+        self.assertEqual([n["secure"] for n in nets], [True, False, True])
+
+    def test_credentials(self):
+        v = self.wifi.valid_credentials
+        self.assertIsNone(v("Home", "password1"))
+        self.assertIsNone(v("Cafe", ""))
+        self.assertIn("Pick a network", v("", "password1"))
+        self.assertIn("8 to 63", v("Home", "short"))
+        self.assertIn("Pick a network", v("x" * 33, ""))
+
+    def test_display_lines(self):
+        self.assertIsNone(self.wifi.lines_for_display({"mode": "client"}))
+        ap = self.wifi.lines_for_display({"mode": "ap", "ap_ssid": "FlightBoard-AB12", "ap_password": "flightboard"})
+        self.assertEqual(ap, ["Wi-Fi setup", "Join this Wi-Fi:", "FlightBoard-AB12", "Password:", "flightboard"])
+        err = self.wifi.lines_for_display({"mode": "ap", "error": "bad", "ap_ssid": "S", "ap_password": "P"})
+        self.assertEqual(err[0], "Couldn't join Wi-Fi")
+        self.assertEqual(self.wifi.lines_for_display({"mode": "joining", "target": "Home"})[2], "Home")
+
+    def test_screen_lines_fit_the_panel(self):
+        ap = self.wifi.lines_for_display({"mode": "ap", "ap_ssid": "FlightBoard-AB12", "ap_password": self.wifi.AP_PASSWORD})
+        img = Renderer().message(ap)
+        self.assertEqual(img.size, (128, 64))
+
+    def test_join_request_roundtrip_and_privacy(self):
+        self.assertIsNone(self.wifi.take_join_request())
+        self.wifi.request_join("Home", "secret123", True)
+        mode = os.stat(Path(self.tmp.name) / "join.json").st_mode & 0o777
+        self.assertEqual(mode, 0o600)  # holds a password
+        self.assertEqual(self.wifi.take_join_request(), {"ssid": "Home", "password": "secret123", "hidden": True})
+        self.assertIsNone(self.wifi.take_join_request())  # consumed once
+
+    def test_join_builds_an_explicit_profile(self):
+        from unittest import mock
+        seen = []
+        self.wifi.nmcli = lambda *a, **k: seen.append(list(a)) or subprocess.CompletedProcess(a, 0, "", "")
+        self.net["connected"] = True
+        self.wifi._write("scan.json", {"networks": [{"ssid": "Home", "signal": 70, "secure": True, "security": "WPA2"},
+                                                     {"ssid": "Modern", "signal": 60, "secure": True, "security": "WPA3"}]})
+        real_join = self._saved["join_network"]
+        with mock.patch.object(self.wifi.time, "sleep"):
+            self.assertTrue(real_join("Home", "password1"))
+            add = next(c for c in seen if c[:2] == ["connection", "add"])
+            self.assertIn("wpa-psk", add)
+            self.assertIn("password1", add)
+            self.assertNotIn("connect", [c[1] for c in seen if len(c) > 1 and c[0] == "device"])  # not the shortcut that fails
+            self.assertTrue(any(c[:1] == ["--wait"] and "up" in c for c in seen))
+            seen.clear()
+            real_join("Modern", "password1")
+            self.assertIn("sae", next(c for c in seen if c[:2] == ["connection", "add"]))
+            seen.clear()
+            real_join("Cafe", "", hidden=True)
+            add = next(c for c in seen if c[:2] == ["connection", "add"])
+            self.assertNotIn("wifi-sec.key-mgmt", add)       # open network: no security settings
+            self.assertIn("802-11-wireless.hidden", add)
+
+    def test_failed_join_removes_its_profile(self):
+        from unittest import mock
+        seen = []
+        self.net["connected"] = False
+        self.wifi.nmcli = lambda *a, **k: seen.append(list(a)) or subprocess.CompletedProcess(a, 1 if a[:1] == ("--wait",) else 0, "", "bad")
+        with mock.patch.object(self.wifi.time, "sleep"):
+            self.assertFalse(self._saved["join_network"]("Home", "wrongpass1"))
+        self.assertEqual(seen[-1], ["connection", "delete", "Home"])
+
+    def test_no_hotspot_when_connected(self):
+        self.net["connected"] = True
+        for _ in range(5):
+            self.advance(120)
+        self.assertEqual((self.watcher.mode, self.calls), ("client", []))
+
+    def test_hotspot_after_grace_on_boot(self):
+        self.advance(self.wifi.BOOT_GRACE_SECS - 10)
+        self.assertEqual(self.watcher.mode, "client")  # saved networks still get their chance
+        self.advance(15)
+        self.assertEqual(self.watcher.mode, "ap")
+        self.assertEqual(self.calls, ["start"])
+        self.assertEqual(self.wifi.read_state()["mode"], "ap")
+        self.assertEqual(self.wifi.read_scan()[0]["ssid"], "Home")
+
+    def test_brand_new_board_does_not_wait_long(self):
+        self.net["saved"] = False
+        self.advance(self.wifi.NO_NETWORKS_GRACE_SECS + 1)
+        self.assertEqual(self.watcher.mode, "ap")
+
+    def test_dropped_connection_gets_the_shorter_grace(self):
+        self.net["connected"] = True
+        self.advance(10)
+        self.net["connected"] = False
+        self.advance(1)   # the watcher notices the drop here, and the grace period starts
+        self.advance(self.wifi.LOST_GRACE_SECS - 10)
+        self.assertEqual(self.watcher.mode, "client")
+        self.advance(15)
+        self.assertEqual(self.watcher.mode, "ap")
+
+    def _to_ap(self):
+        self.advance(self.wifi.BOOT_GRACE_SECS + 1)
+        self.assertEqual(self.watcher.mode, "ap")
+        self.calls.clear()
+
+    def test_join_success_drops_the_hotspot(self):
+        self._to_ap()
+        self.wifi.request_join("Home", "password1")
+        self.advance(5)
+        self.assertEqual((self.watcher.mode, self.calls), ("client", ["stop", "join Home"]))
+        self.assertFalse(self.wifi.setup_active())
+
+    def test_join_failure_brings_the_hotspot_back_with_a_message(self):
+        self._to_ap()
+        self.net["join_ok"] = False
+        self.wifi.request_join("Home", "wrongpass1")
+        self.advance(5)
+        self.assertEqual(self.watcher.mode, "ap")
+        self.assertEqual(self.calls, ["stop", "join Home", "start"])
+        self.assertIn("Couldn't join Home", self.wifi.read_state()["error"])
+        self.assertTrue(self.wifi.setup_active())
+
+    def test_retry_saved_networks_when_nobody_is_using_the_hotspot(self):
+        self._to_ap()  # e.g. router was still booting after a power cut
+        self.advance(self.wifi.RETRY_EVERY_SECS + 1)
+        self.assertIn("stop", self.calls)
+        self.assertEqual(self.watcher.mode, "ap")  # still no network: hotspot is back
+        self.assertEqual(self.calls[-1], "start")
+        self.calls.clear()
+        self.net["connected"] = False
+        orig = self.wifi.connected_to_network
+        self.wifi.connected_to_network = lambda: self.net["connected"] or (self.calls.append("c") or len(self.calls) > 3)
+        self.advance(self.wifi.RETRY_EVERY_SECS + 1)
+        self.wifi.connected_to_network = orig
+        self.assertEqual(self.watcher.mode, "client")  # the saved network came back
+
+    def test_retry_skipped_while_someone_is_on_the_hotspot(self):
+        self._to_ap()
+        self.net["in_use"] = True
+        self.advance(self.wifi.RETRY_EVERY_SECS * 3)
+        self.assertEqual((self.watcher.mode, self.calls), ("ap", []))
+
+    def test_retry_skipped_for_a_board_with_no_saved_networks(self):
+        self.net["saved"] = False
+        self.advance(self.wifi.NO_NETWORKS_GRACE_SECS + 1)
+        self.calls.clear()
+        self.advance(self.wifi.RETRY_EVERY_SECS * 3)
+        self.assertEqual((self.watcher.mode, self.calls), ("ap", []))
+
+    def test_web_redirects_everything_to_setup_only_during_setup(self):
+        try:
+            from flightboard import web
+        except ImportError:
+            self.skipTest("flask not installed")
+        web.CONFIG_PATH = Path(self.tmp.name) / "config.json"
+        client = web.app.test_client()
+        self.assertEqual(client.get("/").status_code, 200)               # normal life: settings page
+        self.assertEqual(client.get("/setup").status_code, 302)          # no setup page when not in setup
+        self._to_ap()
+        for path in ("/", "/generate_204", "/hotspot-detect.html", "/anything/else"):
+            r = client.get(path)
+            self.assertEqual((r.status_code, r.headers["Location"]), (302, "http://10.42.0.1/setup"), path)
+        page = client.get("/setup").data.decode()
+        self.assertIn("Home", page)
+        self.assertIn("Another network", page)
+
+    def test_web_setup_join_flow(self):
+        try:
+            from flightboard import web
+        except ImportError:
+            self.skipTest("flask not installed")
+        client = web.app.test_client()
+        self._to_ap()
+        bad = client.post("/setup/join", data={"ssid_pick": "Home", "password": "short"})
+        self.assertIn(b"8 to 63", bad.data)
+        self.assertIsNone(self.wifi.take_join_request())
+        ok = client.post("/setup/join", data={"ssid_pick": "Home", "password": "password1"})
+        self.assertIn(b"Connecting", ok.data)
+        self.assertEqual(self.wifi.take_join_request(), {"ssid": "Home", "password": "password1", "hidden": False})
+        typed = client.post("/setup/join", data={"ssid_pick": "", "ssid_typed": "My Hidden Net", "hidden": "on", "password": "password1"})
+        self.assertEqual(self.wifi.take_join_request(), {"ssid": "My Hidden Net", "password": "password1", "hidden": True})
+        self.assertIn(b"Connecting", typed.data)
 
 
 if __name__ == "__main__":

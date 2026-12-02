@@ -1,0 +1,18 @@
+[Unit]
+Description=Flight Board Wi-Fi setup hotspot
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+# Root so it can start and stop the hotspot through NetworkManager. If the board has no Wi-Fi it hosts a
+# "FlightBoard-XXXX" network with a setup page; otherwise it does nothing.
+User=root
+WorkingDirectory=/opt/flightboard
+RuntimeDirectory=flightboard
+RuntimeDirectoryPreserve=yes
+ExecStart=/opt/flightboard/.venv/bin/python -m flightboard.wifi
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -13,9 +13,9 @@ import subprocess
 import threading
 import time
 
-from flask import Flask, render_template_string, request
+from flask import Flask, redirect, render_template_string, request
 
-from . import config, data, easter
+from . import config, data, easter, wifi
 from .display import local_ip
 
 app = Flask(__name__)
@@ -167,6 +167,96 @@ button:active{background:#cc8000}
 </div></body></html>"""
 
 
+SETUP_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flight Board Wi-Fi</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;margin:0;background:#111;color:#ddd;font-size:18px}
+.wrap{max-width:480px;margin:0 auto;padding:24px 18px 40px}
+h1{color:#ffa000;margin:0 0 6px;font-size:26px}
+p{line-height:1.45;color:#bbb}
+.card{background:#171717;border:1px solid #2a2a2a;border-radius:10px;padding:6px 16px 18px;margin:18px 0}
+label{display:block;margin-top:16px;font-size:15px;color:#aaa}
+select,input[type=text],input[type=password]{width:100%;padding:14px;margin-top:6px;background:#222;color:#eee;border:1px solid #444;border-radius:6px;font-size:18px;font-family:inherit}
+button{margin-top:22px;width:100%;padding:16px;background:#ffa000;color:#000;border:none;border-radius:6px;font-size:19px;font-weight:bold}
+.err{color:#ff8a8a;background:#2a1414;border:1px solid #5a2a2a;border-radius:8px;padding:12px 14px}
+.show{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:16px;color:#ddd}
+.show input{width:22px;height:22px;accent-color:#ffa000}
+small{display:block;color:#777;margin-top:8px;font-size:14px}
+</style></head><body><div class="wrap">
+{% if joining %}
+<h1>Connecting&hellip;</h1>
+<p>The board is joining <b>{{ target }}</b>. This phone will lose the connection to the board's Wi-Fi now, which is normal.</p>
+<p>Check the board's screen. When it shows your aircraft or the time, you're done. You can switch your phone back to your usual Wi-Fi.</p>
+<p>If the board's screen shows <b>Couldn't join Wi-Fi</b> instead, join the board's Wi-Fi again and re-check the password.</p>
+{% else %}
+<h1>Set up Wi-Fi</h1>
+<p>Choose your home Wi-Fi and type its password, so the board can get the flight data.</p>
+{% if err %}<p class="err">{{ err }}</p>{% endif %}
+<form method="post" action="/setup/join" class="card" autocomplete="off">
+{% if networks %}
+<label>Your Wi-Fi
+<select name="ssid_pick" id="pick" onchange="document.getElementById('other').style.display=this.value==='' ? 'block':'none'">
+{% for n in networks %}<option value="{{ n.ssid }}" {{ 'selected' if n.ssid == chosen }}>{{ n.ssid }}{{ '' if n.secure else ' (open)' }}</option>{% endfor %}
+<option value="" {{ 'selected' if chosen_other }}>Another network&hellip;</option>
+</select></label>
+{% endif %}
+<div id="other" style="display:{{ 'block' if (chosen_other or not networks) else 'none' }}">
+<label>Network name<input type="text" name="ssid_typed" value="{{ typed }}" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+<div class="show"><input type="checkbox" name="hidden" id="hid" {{ 'checked' if hidden }}><label for="hid" style="margin:0;color:#ddd;font-size:16px">It's a hidden network</label></div>
+</div>
+<label>Password<input type="password" name="password" id="pw" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+<div class="show"><input type="checkbox" id="sp" onchange="document.getElementById('pw').type=this.checked?'text':'password'"><label for="sp" style="margin:0;color:#ddd;font-size:16px">Show password</label></div>
+<button type="submit">Connect</button>
+<small>Leave the password blank only for an open network with no password.</small>
+</form>
+{% endif %}
+</div></body></html>"""
+
+
+@app.before_request
+def _captive_portal():
+    """While the setup hotspot is up, send every page to the setup page. That is also what makes a phone pop the
+    "sign in to Wi-Fi" prompt: its connectivity check gets a redirect instead of the answer it expects."""
+    if wifi.setup_active() and not request.path.startswith("/setup"):
+        return redirect(f"http://{wifi.AP_ADDRESS}/setup", code=302)
+
+
+def _setup(**kw):
+    state = wifi.read_state()
+    if state.get("mode") == "joining":
+        return render_template_string(SETUP_PAGE, joining=True, target=state.get("target", "your Wi-Fi"))
+    return render_template_string(SETUP_PAGE, joining=False, networks=wifi.read_scan(),
+                                  err=kw.get("err") or state.get("error", ""), chosen=kw.get("chosen", ""),
+                                  chosen_other=kw.get("chosen_other", False), typed=kw.get("typed", ""),
+                                  hidden=kw.get("hidden", False))
+
+
+@app.get("/setup")
+def setup():
+    if not wifi.setup_active():
+        return redirect("/")
+    return _setup()
+
+
+@app.post("/setup/join")
+def setup_join():
+    if not wifi.setup_active():
+        return redirect("/")
+    pick = request.form.get("ssid_pick")
+    typed = (request.form.get("ssid_typed") or "").strip()
+    ssid = pick if pick else typed          # no dropdown, or "Another network...", means use the typed name
+    password = request.form.get("password", "")
+    hidden = "hidden" in request.form
+    err = wifi.valid_credentials(ssid, password)
+    if err:
+        return _setup(err=err, chosen=pick or "", chosen_other=not pick, typed=typed, hidden=hidden)
+    wifi.request_join(ssid, password, hidden)
+    return render_template_string(SETUP_PAGE, joining=True, target=ssid)
+
+
 def _short_host() -> str:
     """The board's name without any '.local' (macOS reports 'name.local', the Pi reports 'name')."""
     return socket.gethostname().split(".")[0]
@@ -286,7 +376,7 @@ def reset_spotted():
 
 
 @app.post("/wifi")
-def wifi():
+def switch_wifi_route():   # not `wifi`: that name is the flightboard.wifi module
     ssid, password = request.form.get("ssid", "").strip(), request.form.get("password", "")
     if not shutil.which("nmcli"):
         return _render(err="Wi-Fi switching needs NetworkManager (nmcli), which isn't available here.")
