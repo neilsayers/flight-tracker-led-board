@@ -23,7 +23,17 @@ ls "$DEST"/logos/*.png >/dev/null 2>&1 || "$DEST"/scripts/fetch-logos.sh "$DEST"
 
 # venv that can see apt's Pillow and Flask, plus the matrix bindings built from source
 python3 -m venv --system-site-packages "$DEST/.venv"
-"$DEST/.venv/bin/pip" install git+https://github.com/hzeller/rpi-rgb-led-matrix
+# Pis with 512 MB (3A+, Zero 2 W) run out of memory in Cython/g++ (the build gets "Killed", code 137).
+# Add temporary swap and build one job at a time.
+SWAPF=/var/tmp/flightboard-build.swap
+if [ "$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)" -lt 1500 ]; then
+  swapoff "$SWAPF" 2>/dev/null || true
+  rm -f "$SWAPF"
+  fallocate -l 1G "$SWAPF" 2>/dev/null || dd if=/dev/zero of="$SWAPF" bs=1M count=1024
+  chmod 600 "$SWAPF"; mkswap "$SWAPF" >/dev/null; swapon "$SWAPF"
+  trap 'swapoff "$SWAPF" 2>/dev/null || true; rm -f "$SWAPF"' EXIT
+fi
+CMAKE_BUILD_PARALLEL_LEVEL=1 "$DEST/.venv/bin/pip" install git+https://github.com/hzeller/rpi-rgb-led-matrix
 
 # The matrix library refuses to run with the onboard sound module loaded
 CFG=/boot/firmware/config.txt; [ -f "$CFG" ] || CFG=/boot/config.txt
