@@ -430,6 +430,15 @@ class Easter(unittest.TestCase):
         self.assertEqual(easter.active_event({"name": "Sam"}, dt.date(2026, 6, 21)), ("fathers", "Happy Father's Day, Sam!"))
         self.assertEqual(easter.active_event({}, dt.date(2026, 3, 15)), ("mothers", "Happy Mother's Day!"))
 
+    def test_event_nudge(self):
+        n = easter.EventNudge(every=6)
+        day, other = dt.date(2026, 3, 14), dt.date(2026, 3, 15)
+        hits = [n.new_aircraft(day, True) for _ in range(12)]
+        self.assertEqual([i + 1 for i, h in enumerate(hits) if h], [6, 12])
+        self.assertFalse(any(n.new_aircraft(other, False) for _ in range(20)))  # no event today: never
+        self.assertFalse(any(n.new_aircraft(day, True) for _ in range(5)))  # new day restarts the count
+        self.assertTrue(n.new_aircraft(day, True))
+
     def test_events(self):
         cfg = {"name": "Sam", "events": [{"date": "03-14", "text": "Happy Birthday Sam!", "kind": "birthday"}]}
         self.assertEqual(easter.active_event(cfg, dt.date(2026, 3, 14)), ("birthday", "Happy Birthday Sam!"))

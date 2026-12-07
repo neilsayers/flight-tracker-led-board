@@ -23,6 +23,8 @@ RARE_CALLSIGNS = {
 }
 MILESTONES = (50, 100, 500, 1000)
 SAVE_EVERY = 300   # seconds: the count is written to the SD card at most this often (plus at milestones and shutdown)
+EVENT_EVERY = 6    # on a special day, the message takes over the screen after every Nth new aircraft...
+EVENT_SECS = 20    # ...for this many seconds
 DEDUP_SECS = 6 * 3600  # a plane circling overhead is one sighting, not ten
 
 
@@ -83,6 +85,21 @@ def active_event(cfg: dict, today: dt.date) -> Optional[tuple[str, str]]:
     if md == "01-01":
         return "custom", f"Happy New Year{', ' + name if name else ''}!"
     return None
+
+
+class EventNudge:
+    """On a special day, say when the message should take over the screen: every EVENT_EVERY new aircraft."""
+
+    def __init__(self, every: int = EVENT_EVERY):
+        self.every, self.day, self.n = every, None, 0
+
+    def new_aircraft(self, today: dt.date, has_event: bool) -> bool:
+        if today != self.day:  # a new day starts the count again
+            self.day, self.n = today, 0
+        if not has_event:
+            return False
+        self.n += 1
+        return self.n % self.every == 0
 
 
 def parse_events(text: str) -> list[dict]:

@@ -350,6 +350,8 @@ def main(argv=None):
     spot = easter.SpotLog(Path(os.environ.get("FLIGHTBOARD_STATE", args.config.with_name("state.json"))))
     takeover = None  # (until, kind, text): milestone celebration
     counted_hex = None
+    nudge = easter.EventNudge()
+    event_hex = None
     last_err_log = 0.0
     state = State()
     if args.demo:
@@ -402,6 +404,12 @@ def main(argv=None):
                 elif takeover and frame_start < takeover[0]:
                     key, img = "milestone", renderer.celebration(takeover[1], takeover[2], t)
                 elif fresh:
+                    if ac.hex != event_hex:  # today's special message pops up after every few new aircraft
+                        event_hex = ac.hex
+                        ev_today = easter.active_event(cfg, now.date())
+                        if nudge.new_aircraft(now.date(), ev_today is not None):
+                            takeover = (frame_start + easter.EVENT_SECS, ev_today[0], ev_today[1])
+                            log.info("special message: %s", ev_today[1])
                     if ac.hex != counted_hex and (cfg.get("easter") or {}).get("milestones", True):
                         counted_hex = ac.hex
                         n, hit = spot.record(ac.hex, time.time())
