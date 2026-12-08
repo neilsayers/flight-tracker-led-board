@@ -296,7 +296,8 @@ class MatrixOutput:
         o.brightness = max(1, brightness)
         o.drop_privileges = False  # the display writes state.json (spotted count) after the matrix starts
         # Optional extras for panels that need them (see README "If the panel looks wrong")
-        for key in ("panel_type", "multiplexing", "row_address_type", "pixel_mapper_config", "pwm_bits", "scan_mode"):
+        for key in ("panel_type", "multiplexing", "row_address_type", "pixel_mapper_config", "pwm_bits", "scan_mode",
+                    "pwm_lsb_nanoseconds", "limit_refresh_rate_hz", "pwm_dither_bits"):
             if hw.get(key) not in (None, ""):
                 setattr(o, key, hw[key])
         self.matrix = RGBMatrix(options=o)
