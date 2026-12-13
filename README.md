@@ -60,7 +60,7 @@ The simulator runs the same loop as the Pi. Config changes in the settings page 
 
 ## Hardware notes
 
-- Bonnet: bridge GPIO 4 to GPIO 18 (the "flicker-free" mod) and set the E-line jumper for 64-row panels. Without the 4-18 mod, change `hardware_mapping` in `config.json` from `adafruit-hat-pwm` to `adafruit-hat`.
+- Bonnet: bridge GPIO 4 to GPIO 18 (the "flicker-free" mod) and set the E-line jumper for 64-row panels. The default `hardware_mapping` is `adafruit-hat`, which works with or without the 4-18 wire. With the wire fitted you can try `adafruit-hat-pwm` for less flicker, but some panels (the single 320x160 P2.5 one included) smear with it, so keep `adafruit-hat` if the picture has artifacts.
 - Power: 5V 8-10A supply wired straight to the panels (not through the Pi).
 - If the image is garbled or flickers, raise `hardware.gpio_slowdown` (default 2) in `config.json`.
 - `scripts/install.sh` disables onboard audio (the matrix library will not run with it loaded) and reserves CPU core 3 for the display.

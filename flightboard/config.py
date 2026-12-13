@@ -35,7 +35,7 @@ DEFAULTS = {
     "easter": {"rare_alerts": True, "milestones": True, "watch_types": [], "watch_callsigns": []},
     "night": {"enabled": False, "start": "23:00", "end": "07:00", "brightness": 10},  # 0 = off
     "hardware": {  # only used on the Pi
-        "hardware_mapping": "adafruit-hat-pwm",  # "adafruit-hat" if the GPIO 4-18 mod is NOT fitted
+        "hardware_mapping": "adafruit-hat",  # works on every panel tried. "adafruit-hat-pwm" needs the GPIO 4-18 mod and smeared the 320x160 panel
         "rows": 64,
         "cols": 64,
         "chain_length": 2,
