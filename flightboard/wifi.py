@@ -193,7 +193,11 @@ def start_hotspot() -> bool:
     add = nmcli("connection", "add", "type", "wifi", "ifname", IFACE, "con-name", AP_CON, "autoconnect", "no",
                 "ssid", ap_ssid(), "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
                 "ipv4.method", "shared", "ipv6.method", "disabled",
-                "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", AP_PASSWORD)
+                "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", AP_PASSWORD,
+                # Say WPA2 outright. Left unset, the Pi Zero 2 W's Wi-Fi firmware picked old WPA1, which phones refuse to join.
+                "wifi-sec.proto", "rsn", "wifi-sec.pairwise", "ccmp", "wifi-sec.group", "ccmp",
+                # ...and no WPA3 or protected-management extras: the Zero's chip advertises them but fails the iPhone's handshake.
+                "wifi-sec.pmf", "disable")
     if add.returncode != 0:
         log.error("could not create hotspot profile: %s", add.stderr.strip())
         return False

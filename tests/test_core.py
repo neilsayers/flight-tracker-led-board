@@ -802,6 +802,14 @@ class WifiSetup(unittest.TestCase):
         self.assertEqual(self.wifi.take_join_request(), {"ssid": "Home", "password": "secret123", "hidden": True})
         self.assertIsNone(self.wifi.take_join_request())  # consumed once
 
+    def test_hotspot_asks_for_wpa2_only(self):
+        seen = []
+        self.wifi.nmcli = lambda *a, **k: seen.append(list(a)) or subprocess.CompletedProcess(a, 0, "", "")
+        self.assertTrue(self._saved["start_hotspot"]())
+        add = next(c for c in seen if c[:2] == ["connection", "add"])
+        for want in (("wifi-sec.proto", "rsn"), ("wifi-sec.pairwise", "ccmp"), ("wifi-sec.group", "ccmp"), ("wifi-sec.pmf", "disable")):
+            self.assertEqual(add[add.index(want[0]) + 1], want[1])   # phones refuse a WPA1-only hotspot
+
     def test_join_builds_an_explicit_profile(self):
         from unittest import mock
         seen = []
