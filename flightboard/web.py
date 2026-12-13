@@ -118,7 +118,10 @@ button:active{background:#cc8000}
 <div class="row">
 <label>Speed<select name="speed">{% for u in ['mph','kt','kmh'] %}<option {{ 'selected' if c.units.speed==u }}>{{ u }}</option>{% endfor %}</select></label>
 <label>Altitude<select name="altitude">{% for u in ['ft','m'] %}<option {{ 'selected' if c.units.altitude==u }}>{{ u }}</option>{% endfor %}</select></label>
+<label>Temperature<select name="temp">{% for u in ['C','F'] %}<option {{ 'selected' if c.units.temp==u }}>{{ u }}</option>{% endfor %}</select></label>
 </div>
+<div class="check" style="margin-top:16px"><input type="checkbox" name="show_weather" id="sw" {{ 'checked' if c.show_weather }}><label for="sw">Show today's weather forecast</label></div>
+<small>Shown on the clock screen when no aircraft are near. Forecast data from MET Norway.</small>
 </section>
 
 <section class="card">
@@ -137,8 +140,8 @@ button:active{background:#cc8000}
 <section class="card">
 <h2>Personal touches</h2>
 <label>Name<input type="text" name="name" value="{{ c.name }}" maxlength="20" autocomplete="off"></label>
-<label>Greeting<input type="text" name="greeting" value="{{ c.greeting }}" maxlength="40" placeholder="e.g. Hi Sam!" autocomplete="off"></label>
-<small>Shown when the board starts and now and then on the clock screen.</small>
+<label>Greeting<input type="text" name="greeting" value="{{ c.greeting }}" maxlength="120" placeholder="e.g. Hi Sam! Hope you are having a lovely day" autocomplete="off"></label>
+<small>Up to 120 characters. Shown now and then on the clock screen (long ones scroll).</small>
 <label>Special dates
 <textarea name="events" rows="3" placeholder="03-14 Happy Birthday Sam!&#10;06-02 Happy Anniversary!">{{ events }}</textarea></label>
 <small>One per line: month-day, then the message. Christmas, New Year, Mother's Day and Father's Day are built in.</small>
@@ -297,14 +300,16 @@ def apply_form(cfg: dict, form) -> tuple[dict, str]:
     cfg["dwell_secs"] = _int(form, "dwell_secs", cfg["dwell_secs"], 5, 120)
     sp, al = form.get("speed"), form.get("altitude")
     cfg["units"] = {"speed": sp if sp in ("mph", "kt", "kmh") else cfg["units"]["speed"],
-                    "altitude": al if al in ("ft", "m") else cfg["units"]["altitude"]}
+                    "altitude": al if al in ("ft", "m") else cfg["units"]["altitude"],
+                    "temp": form.get("temp") if form.get("temp") in ("C", "F") else cfg["units"].get("temp", "C")}
+    cfg["show_weather"] = "show_weather" in form
     n = cfg["night"]
     cfg["night"] = {"enabled": "night_enabled" in form,
                     "start": _hhmm(form.get("night_start"), n["start"]),
                     "end": _hhmm(form.get("night_end"), n["end"]),
                     "brightness": _int(form, "night_brightness", n["brightness"], 0, 100)}
     cfg["name"] = (form.get("name") or "").strip()[:20]
-    cfg["greeting"] = (form.get("greeting") or "").strip()[:40]
+    cfg["greeting"] = (form.get("greeting") or "").strip()[:120].strip()
     cfg["events"] = easter.parse_events(form.get("events") or "")
     watch = [w.strip().upper() for w in (form.get("watch") or "").replace(";", ",").split(",") if w.strip()][:30]
     cfg["easter"] = {"rare_alerts": "rare_alerts" in form, "milestones": "milestones" in form,

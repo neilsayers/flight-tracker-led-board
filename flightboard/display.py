@@ -20,10 +20,11 @@ from typing import Optional
 
 from PIL import Image
 
-from . import config, data, tracker, wifi
+from . import config, data, tracker, weather, wifi
 from . import easter
 from .clock import effective_brightness
 from .render import Renderer, led_look, slide
+from .rotator import Rotator
 from .samples import SAMPLES
 
 log = logging.getLogger("flightboard")
@@ -353,6 +354,8 @@ def main(argv=None):
     counted_hex = None
     nudge = easter.EventNudge()
     event_hex = None
+    forecast = weather.Forecast()
+    rotation = Rotator()
     last_err_log = 0.0
     state = State()
     if args.demo:
@@ -389,14 +392,13 @@ def main(argv=None):
             offline = failures >= OFFLINE_AFTER
             fresh = ac is not None and (frame_start - last_ok) < STALE_SECS
 
+            idle_shown = False
             setup_lines = wifi.lines_for_display(wifi.read_state())
             try:
                 if setup_lines:   # the Wi-Fi setup hotspot is up: tell the owner how to use it
                     key, img = "wifi:" + "|".join(setup_lines), renderer.message(setup_lines)
                 elif booting:
-                    lines =["Flight Board", f"{host}.local", ip or "Waiting for Wi-Fi...", "Settings on that address"]
-                    if (cfg.get("greeting") or "").strip():
-                        lines = [cfg["greeting"].strip()] + lines[:3]
+                    lines = ["Starting up...", "Flight Board", f"{host}.local", ip or "Waiting for Wi-Fi..."]
                     key, img = "boot", renderer.message(lines)
                 elif track is not None:
                     key, img = "track", renderer.tracked(track[0], track[1], cfg, t, offline)
@@ -420,16 +422,28 @@ def main(argv=None):
                     key, img = ac.hex, renderer.aircraft(ac, cfg, t, offline, now, easter.rarity(ac, cfg))
                 else:
                     ev = easter.active_event(cfg, now.date())
-                    if ev and int(t // 8) % 2 == 1:  # alternate the clock and today's message
+                    wx = forecast.get(cfg.get("lat"), cfg.get("lon")) if cfg.get("show_weather", True) else None
+
+                    def slots(lap):  # clock, then the forecast, then today's message (each only if there is one)
+                        out = [("idle", renderer.idle_seconds(cfg, now, lap, spot.count))]
+                        return out + ([("weather", 8.0)] if wx else []) + ([("event", 8.0)] if ev else [])
+
+                    screen, local_t, lap = rotation.current(frame_start, slots)
+                    idle_shown = True
+                    if screen == "event":
                         key, img = "event", renderer.celebration(ev[0], ev[1], t)
+                    elif screen == "weather":
+                        key, img = "weather", renderer.weather(wx, cfg, local_t)
                     else:
-                        key, img = "idle", renderer.idle(cfg, now, t, offline, spot.count)
+                        key, img = "idle", renderer.idle(cfg, now, local_t, offline, spot.count, lap)
             except Exception:  # one bad frame must never take the display down: show a notice and carry on
                 if time.time() - last_err_log > 30:
                     log.exception("could not draw frame")
                     last_err_log = time.time()
                 key, img = "error", renderer.message(["Flight Board", "Display error", "See the logs"])
 
+            if not idle_shown:
+                rotation.pause()
             if key != shown_key and prev_frame is not None:
                 trans_start = frame_start
             shown_key = key

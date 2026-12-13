@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from flightboard import config, data, easter, tracker
+from flightboard import config, data, easter, tracker, weather
+from flightboard.rotator import Rotator
 from flightboard.aircraft_types import friendly
 from flightboard.clock import effective_brightness
 from flightboard.render import Renderer, eta_text, fmt_alt, fmt_speed, fmt_vrate, route_line, short_airline
@@ -631,7 +632,15 @@ class Config(unittest.TestCase):
             got = config.load(p)
             self.assertEqual((got["radius_nm"], got["night"]["start"], got["night"]["end"]), (30, "22:00", "07:00"))
             p.write_text("{not json")
-            self.assertEqual(config.load(p)["radius_nm"], 15)  # corrupt -> defaults, no crash
+            with self.assertLogs("flightboard.config", "WARNING"):
+                self.assertEqual(config.load(p)["radius_nm"], 30)  # corrupt -> keeps the last good settings, and says so
+            p.write_text('{"radius_nm": 25,}')  # a trailing comma, the mistake that bit us on the Pi
+            with self.assertLogs("flightboard.config", "WARNING"):
+                self.assertEqual(config.load(p)["radius_nm"], 30)
+            q = Path(d) / "other.json"
+            q.write_text("[1, 2]")  # nothing good seen yet for this file: defaults, with a warning
+            with self.assertLogs("flightboard.config", "WARNING"):
+                self.assertEqual(config.load(q)["radius_nm"], 15)
 
 
 class Web(unittest.TestCase):
@@ -680,6 +689,16 @@ class Web(unittest.TestCase):
         self.assertEqual(c["easter"]["watch_types"], ["A388", "PC12"])
         self.assertEqual(c["easter"]["watch_callsigns"], ["RRR"])
         self.assertFalse(c["easter"]["milestones"])  # unticked box saves as off
+
+    def test_long_greeting_and_weather_settings_save(self):
+        long = "Happy birthday Mum! " * 8   # 160 characters: trimmed to 120
+        self.client.post("/", data={"greeting": long, "temp": "F", "show_weather": "on"})
+        c = config.load(self.web.CONFIG_PATH)
+        self.assertEqual(len(c["greeting"]), 119)   # cut at 120, and no stray space left on the end
+        self.assertEqual((c["units"]["temp"], c["show_weather"]), ("F", True))
+        self.client.post("/", data={"temp": "K"})   # nonsense is ignored, an unticked box saves as off
+        c = config.load(self.web.CONFIG_PATH)
+        self.assertEqual((c["units"]["temp"], c["show_weather"]), ("F", False))
 
     def test_track_start_stop(self):
         self.web.data.lookup_flight = lambda f: {"origin_name": "London Heathrow", "destination_name": "Paris"} if f == "BA11" else None
@@ -932,3 +951,94 @@ class WifiSetup(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _met_payload(now, temps, symbol="lightrain_day"):
+    series = []
+    for i, tmp in enumerate(temps):
+        t = (now + dt.timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        series.append({"time": t, "data": {"instant": {"details": {"air_temperature": tmp}},
+                                           "next_6_hours": {"summary": {"symbol_code": symbol}}}})
+    return {"properties": {"timeseries": series}}
+
+
+class Weather(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 8, 12, 0, tzinfo=dt.timezone.utc)
+
+    def test_classify(self):
+        self.assertEqual(weather.classify("clearsky_night"), ("clear", True, "Clear"))
+        self.assertEqual(weather.classify("partlycloudy_day"), ("partly", False, "Partly cloudy"))
+        self.assertEqual(weather.classify("heavyrain"), ("rain", False, "Heavy rain"))
+        self.assertEqual(weather.classify("lightrainshowers_day")[2], "Light showers")
+        self.assertEqual(weather.classify("snow")[0], "snow")
+        self.assertEqual(weather.classify("lightsleet")[0], "sleet")
+        self.assertEqual(weather.classify("rainandthunder")[0], "thunder")
+        self.assertEqual(weather.classify("fog")[0], "fog")
+        self.assertEqual(weather.classify("somethingnew")[0], "cloud")  # unknown codes still draw something
+        for sym in ("clearsky_day", "fair_night", "cloudy", "lightsnowshowers_day", "heavyrainandthunder"):
+            self.assertIn(weather.classify(sym)[0], weather.KINDS)
+
+    def test_parse(self):
+        wx = weather.parse(_met_payload(self.NOW, [8.4, 9.6, 11.0, 7.0] + [5.0] * 30), self.NOW)
+        self.assertEqual((wx["temp"], wx["hi"], wx["lo"]), (8, 11, 5))   # 24 h window
+        self.assertEqual((wx["kind"], wx["label"]), ("rain", "Light rain"))
+        self.assertIsNone(weather.parse({}, self.NOW))
+        self.assertIsNone(weather.parse({"properties": {"timeseries": []}}, self.NOW))
+        self.assertIsNone(weather.parse({"properties": {"timeseries": [{"time": "bad"}]}}, self.NOW))
+        self.assertEqual(weather.to_unit(10, "F"), 50)
+        self.assertEqual(weather.to_unit(10, "C"), 10)
+
+    def test_forecast_caches_and_survives_failure(self):
+        calls, now = [], [1000.0]
+        ok = {"temp": 5, "hi": 7, "lo": 2, "kind": "cloud", "night": False, "label": "Cloudy", "symbol": "cloudy"}
+
+        def fetcher(lat, lon):
+            calls.append((lat, lon))
+            return ok if len(calls) != 2 else None   # the second fetch fails
+
+        f = weather.Forecast(fetcher, clock=lambda: now[0], threaded=False)
+        self.assertIsNone(f.get(None, None))
+        self.assertEqual(f.get(54.6, -7.3)["label"], "Cloudy")
+        now[0] += 60
+        f.get(54.6, -7.3)
+        self.assertEqual(len(calls), 1)                       # not refetched within 30 minutes
+        now[0] += weather.REFRESH_SECS + 1
+        self.assertEqual(f.get(54.6, -7.3)["label"], "Cloudy")  # refetch failed: the old forecast is kept
+        self.assertEqual(len(calls), 2)
+        now[0] += weather.STALE_SECS + 1
+        self.assertEqual(f.get(54.6, -7.3)["label"], "Cloudy")  # and a later retry works
+        f.get(51.5, -0.1)
+        self.assertEqual(calls[-1], (51.5, -0.1))             # new place: fetched afresh
+
+    def test_screen_draws_every_kind(self):
+        r = Renderer()
+        for kind in weather.KINDS:
+            for night in (False, True):
+                wx = {"kind": kind, "night": night, "label": "A long description that scrolls", "temp": -3, "hi": 4, "lo": -8}
+                self.assertEqual(r.weather(wx, {"units": {"temp": "F"}}, t=2.5).size, (128, 64))
+
+
+class IdleRotation(unittest.TestCase):
+    def test_rotator_steps_through_slots_and_laps(self):
+        r = Rotator()
+        slots = lambda lap: [("idle", 8.0), ("weather", 8.0)] if lap < 1 else [("idle", 20.0), ("weather", 8.0)]
+        self.assertEqual(r.current(100.0, slots), ("idle", 0.0, 0))
+        self.assertEqual(r.current(107.9, slots)[0], "idle")
+        self.assertEqual(r.current(108.0, slots)[:2], ("weather", 0.0))
+        self.assertEqual(r.current(116.5, slots), ("idle", 0.5, 1))      # lap 1 has a longer clock slot
+        self.assertEqual(r.current(130.0, slots)[0], "idle")
+        r.pause()                                                         # an aircraft came and went
+        self.assertEqual(r.current(500.0, slots)[:2], ("idle", 0.0))
+        self.assertEqual(r.current(10000.0, slots)[1], 0.0)              # stalled for ages: no endless loop, a slot starts afresh
+
+    def test_long_greeting_gets_time_to_scroll(self):
+        r = Renderer()
+        text = "Happy birthday Mum! We hope you have a lovely day and enjoy watching the planes go over"
+        cfg = {"greeting": text}
+        now = dt.datetime(2026, 1, 1, 12, 0)
+        self.assertEqual(r.idle_seconds({}, now, 0), 8.0)
+        self.assertEqual(r.idle_seconds(cfg, now, 0), 8.0)               # lap 0 shows "Scanning"
+        long_lap = [p[0] for p in r.idle_pages(cfg, now)].index(text)
+        self.assertGreater(r.idle_seconds(cfg, now, long_lap), 20.0)
+        self.assertLessEqual(r.idle_seconds(cfg, now, long_lap), 45.0)
+        self.assertEqual(r.idle(cfg, now, 3.0, lap=long_lap).size, (128, 64))

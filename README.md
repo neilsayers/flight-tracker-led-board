@@ -12,6 +12,7 @@ A little LED sign that shows the aircraft flying over your house. It picks up th
 - **Track a flight:** type a flight number such as `BA11` and the board follows it from take-off to landing, with a progress bar along the bottom.
 - **Knows what it's looking at:** helicopters, gliders, balloons, airships, drones, private jets, light planes and fighters each get their own icon. Military aircraft are green with an emblem, and police, coastguard and air ambulance helicopters are labelled.
 - **Personal touches:** a greeting, "Good morning, Sam", birthday, Christmas, Mother's Day and Father's Day messages, gold alerts for rare aircraft like the A380, and a "You've spotted 100 planes!" milestone counter.
+- **Weather:** when no aircraft are near, the clock screen alternates with today's forecast (an animated sun, cloud, rain, snow, fog or thunder icon, the temperature, the day's high and low, and a few words), from the free [MET Norway](https://api.met.no) service. It can be turned off or switched to Fahrenheit on the settings page.
 - **Easy to run:** settings page for location (a town name or postcode), brightness, units, night dimming, Wi-Fi and the above. It keeps running if the internet drops, and it restarts itself after a crash or power cut.
 - **No API keys, no accounts.**
 
@@ -137,7 +138,7 @@ The hotspot and your home Wi-Fi share one radio, so a board can't be on both at 
 
 On the settings page:
 
-- **Personal touches:** a name and greeting, special dates (`03-14 Happy Birthday Sam!`, one per line), gold alerts for rare aircraft (you can add your own type codes or callsign starts), and milestone celebrations ("You've spotted 100 planes!" at 50, 100, 500, 1000, then every 1000). The count is kept in `state.json`.
+- **Personal touches:** a name and a greeting (up to 120 characters; long ones scroll), special dates (`03-14 Happy Birthday Sam!`, one per line), gold alerts for rare aircraft (you can add your own type codes or callsign starts), and milestone celebrations ("You've spotted 100 planes!" at 50, 100, 500, 1000, then every 1000). The count is kept in `state.json`.
 - **Track a flight:** enter a flight number such as `BA11`. The board follows that one flight, with a progress bar on the bottom pixel rows, until about 20 minutes after it lands, then goes back to normal. Free data has no schedules, so "Left" is the time the board first saw the plane airborne near its origin, and ETA is an estimate from distance and speed. Over open ocean there is no signal, so the row shows "Signal lost" until it returns.
 
 ## How often the board changes aircraft
@@ -168,6 +169,7 @@ The Wi-Fi form on the settings page switches the board to a new network using Ne
 
 - Aircraft positions: [adsb.lol](https://adsb.lol) and [adsb.fi](https://adsb.fi) open data (community ADS-B receivers)
 - Routes, airlines and aircraft details: [adsbdb.com](https://www.adsbdb.com)
+- Weather forecasts: [MET Norway](https://api.met.no) (Locationforecast, CC BY 4.0, no key needed)
 - Postcodes: [postcodes.io](https://postcodes.io)
 - Place search: [OpenStreetMap](https://www.openstreetmap.org/copyright) Nominatim. Map data © OpenStreetMap contributors
 - LED driving: [hzeller/rpi-rgb-led-matrix](https://github.com/hzeller/rpi-rgb-led-matrix) (used at run time on the Pi, not included here)

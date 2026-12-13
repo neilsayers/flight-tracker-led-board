@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 from .data import Aircraft, TrackInfo, haversine_nm
 from .countries import country_of
 from .easter import time_greeting
+from .weather import to_unit
 from .kinds import KIND_LABELS
 
 W, H = 128, 64
@@ -381,8 +382,27 @@ class Renderer:
             d.rectangle((W - 3, 0, W - 2, 1), fill=RED)
         return img
 
+    def idle_pages(self, cfg: dict, now: dt.datetime, spotted: int = 0) -> list:
+        """The messages the clock screen's bottom line takes in turn, one per visit: (text, colour)."""
+        hello = time_greeting(now, cfg.get("name", ""))
+        pages = [("Scanning...", DATA), (hello, GOLD)]
+        if (cfg.get("greeting") or "").strip():
+            pages.append((cfg["greeting"].strip(), CYAN))
+        if spotted:
+            pages.append((f"Spotted: {spotted:,}", AMBER))
+        return pages
+
+    def idle_seconds(self, cfg: dict, now: dt.datetime, lap: int, spotted: int = 0, base: float = 8.0) -> float:
+        """How long the clock screen stays up this visit: `base`, or longer for a greeting that has to scroll."""
+        text = self.idle_pages(cfg, now, spotted)[lap % len(self.idle_pages(cfg, now, spotted))][0]
+        width = self.f5.getlength(text)
+        if width <= W - 2:
+            return base
+        return min(45.0, max(base, 1.5 + (width + 16) / 18.0 + 1.0))  # one full scroll, plus a moment to finish
+
     def idle(self, cfg: dict, now: dt.datetime, t: float = 0.0, offline: bool = False,
-             spotted: int = 0) -> Image.Image:
+             spotted: int = 0, lap: int = 0) -> Image.Image:
+        """The clock screen. `t` is the time since this visit began; `lap` picks the bottom-line message for the visit."""
         img, d = self._new()
         hhmm = now.strftime("%H:%M")
         big = Image.new("RGB", (int(self.f6b.getlength(hhmm)), 12), (0, 0, 0))
@@ -391,21 +411,43 @@ class Renderer:
         img.paste(big, ((W - big.width) // 2, 6))
         date = now.strftime("%a %-d %b")
         d.text(((W - self.f5.getlength(date)) / 2, 34), date, font=self.f5, fill=WHITE)
-        # bottom line rotates every 5 s: scanning / good morning-afternoon-evening-night / your greeting / spotted count
-        hello = time_greeting(now, cfg.get("name", ""))
-        pages = [("Scanning" + "." * (int(t * 2) % 4), DATA, "Scanning..."), (hello, GOLD, hello)]
-        if (cfg.get("greeting") or "").strip():
-            pages.append((cfg["greeting"].strip(), CYAN, cfg["greeting"].strip()))
-        if spotted:
-            pages.append((f"Spotted: {spotted:,}", AMBER, f"Spotted: {spotted:,}"))
-        msg, col, widest = pages[int(t // 5) % len(pages)]
+        pages = self.idle_pages(cfg, now, spotted)
+        msg, col = pages[lap % len(pages)]
+        if msg == "Scanning...":
+            msg = "Scanning" + "." * (int(t * 2) % 4)
+            x = (W - self.f5.getlength("Scanning...")) / 2   # keep the word still while the dots come and go
+        else:
+            x = (W - self.f5.getlength(msg)) / 2
         if offline:
-            msg, col, widest = "No connection", RED, "No connection"
-        w = self.f5.getlength(widest)
-        if w <= W - 2:
-            d.text(((W - self.f5.getlength(msg if not msg.startswith("Scanning") else widest)) / 2, 50), msg, font=self.f5, fill=col)
+            msg, col = "No connection", RED
+            x = (W - self.f5.getlength(msg)) / 2
+        if self.f5.getlength(msg) <= W - 2:
+            d.text((x, 50), msg, font=self.f5, fill=col)
         else:
             self._text(img, (1, 50), msg, self.f5, col, W - 2, t)
+        return img
+
+    def weather(self, wx: dict, cfg: dict, t: float = 0.0) -> Image.Image:
+        """Forecast screen: animated icon on the left; temperature, high/low and a few words on the right."""
+        img, d = self._new()
+        title = "Today's forecast:"
+        d.text(((W - self.f5.getlength(title)) / 2, 1), title, font=self.f5, fill=CYAN)
+        _weather_icon(img, wx["kind"], wx["night"], 3, 11, 46, t)
+        unit = "F" if (cfg.get("units") or {}).get("temp") == "F" else "C"
+        x = 54
+        now_t = f"{to_unit(wx['temp'], unit)}"
+        big = Image.new("RGB", (int(self.f6b.getlength(now_t)), 12), (0, 0, 0))
+        ImageDraw.Draw(big).text((0, 0), now_t, font=self.f6b, fill=WHITE)
+        big = big.resize((big.width * 2, big.height * 2), Image.NEAREST)
+        img.paste(big, (x, 11))
+        ox = x + big.width + 2
+        d.rectangle((ox, 13, ox + 2, 15), outline=WHITE)           # the degree ring
+        d.text((ox + 5, 19), unit, font=self.f6b, fill=WHITE)
+        hi, lo = f"High {to_unit(wx['hi'], unit)}", f"Low {to_unit(wx['lo'], unit)}"
+        font = self._fit(hi + "  " + lo, W - x - 1, [self.f5, self.f4])   # smaller type; shrinks further if it must
+        d.text((x, 39), hi, font=font, fill=(255, 140, 90))
+        d.text((x + font.getlength(hi) + 6, 39), lo, font=font, fill=(110, 190, 255))
+        self._text(img, (x, 51), wx["label"], self.f6, GOLD, W - x - 1, t)
         return img
 
     def celebration(self, kind: str, text: str, t: float = 0.0) -> Image.Image:
@@ -635,6 +677,76 @@ def _wrap(text: str, width: int, fonts):
         if len(lines) <= (4 if f is fonts[-1] else 3) or f is fonts[-1]:
             return lines, f
     return lines, fonts[-1]
+
+
+def _cloud(d, x, y, w, col):
+    """A flat-bottomed cloud inside the box (x, y, w wide, about 0.6 w tall)."""
+    h = int(w * 0.6)
+    d.ellipse((x, y + h * 0.35, x + w * 0.5, y + h), fill=col)
+    d.ellipse((x + w * 0.5, y + h * 0.45, x + w, y + h), fill=col)
+    d.ellipse((x + w * 0.2, y, x + w * 0.65, y + h * 0.75), fill=col)
+    d.ellipse((x + w * 0.45, y + h * 0.15, x + w * 0.85, y + h * 0.7), fill=col)
+    d.rectangle((x + w * 0.22, y + h * 0.6, x + w * 0.78, y + h), fill=col)
+
+
+def _sun(d, cx, cy, r, t, ray=True):
+    sun = (255, 200, 40)
+    if ray:
+        for i in range(8):
+            a = t * 0.4 + i * math.pi / 4
+            d.line((cx + math.cos(a) * (r + 3), cy + math.sin(a) * (r + 3),
+                    cx + math.cos(a) * (r + 7), cy + math.sin(a) * (r + 7)), fill=sun, width=1)
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 215, 70))
+
+
+def _moon(d, cx, cy, r):
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(235, 235, 190))
+    d.ellipse((cx - r + 6, cy - r - 3, cx + r + 6, cy + r - 3), fill=(0, 0, 0))
+
+
+def _weather_icon(img, kind: str, night: bool, x: int, y: int, size: int, t: float) -> None:
+    """Original pixel-art weather icons, lightly animated. Drawn into the size x size box at (x, y)."""
+    box = Image.new("RGB", (size, size), (0, 0, 0))
+    d = ImageDraw.Draw(box)
+    c = size // 2
+    grey, dark = (190, 200, 215), (110, 120, 140)
+    if kind in ("clear", "fair"):
+        if night:
+            _moon(d, c, c, 13)
+        else:
+            _sun(d, c, c, 11, t)
+        if kind == "fair":
+            _cloud(d, c + 2, c + 6, 22, grey)
+    elif kind == "partly":
+        if night:
+            _moon(d, c - 7, c - 8, 10)
+        else:
+            _sun(d, c - 8, c - 8, 9, t)
+        _cloud(d, 6, c - 2, 36, grey)
+    elif kind == "cloud":
+        _cloud(d, 10, c - 12, 30, dark)
+        _cloud(d, 2, c - 4, 38, grey)
+    elif kind == "fog":
+        for i in range(5):
+            off = int(math.sin(t * 0.8 + i) * 3)
+            d.rectangle((6 + off + (i % 2) * 4, 10 + i * 7, 38 + off + (i % 2) * 4, 12 + i * 7), fill=grey if i % 2 == 0 else dark)
+    elif kind in ("rain", "sleet", "snow", "thunder"):
+        _cloud(d, 3, 3, 40, dark if kind != "snow" else grey)
+        if kind == "thunder":
+            if int(t * 3) % 6 < 2:   # flashes now and then
+                d.polygon([(24, 22), (16, 34), (22, 34), (18, 44), (30, 30), (24, 30), (28, 22)], fill=(255, 225, 60))
+            else:
+                d.polygon([(24, 22), (16, 34), (22, 34), (18, 44), (30, 30), (24, 30), (28, 22)], fill=(150, 130, 40))
+        else:
+            for i in range(6):
+                fall = (t * (14 if kind != "snow" else 6) + i * 7) % 14
+                px = 8 + i * 6 + (int(math.sin(t * 2 + i)) if kind == "snow" else 0)
+                py = 24 + int(fall)
+                if kind == "rain" or (kind == "sleet" and i % 2 == 0):
+                    d.line((px, py, px - 1, py + 3), fill=(90, 160, 255))
+                else:
+                    d.rectangle((px, py, px + 1, py + 1), fill=(255, 255, 255))
+    img.paste(box, (x, y))
 
 
 def _cake(d, x, y, t):
