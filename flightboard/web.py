@@ -165,6 +165,12 @@ button:active{background:#cc8000}
 <small>Only use this to move the board to a new network. Check the name and password carefully: if they're wrong the board may drop offline.</small>
 </form>
 
+<form method="post" action="/wifi/forget" class="card" onsubmit="return confirm('This deletes every saved Wi-Fi network. The board will go offline and show how to set up Wi-Fi from a phone. Continue?')">
+<h2>Forget Wi-Fi</h2>
+<small>Deletes all saved Wi-Fi networks. The board then shows a setup hotspot you can join from a phone to choose a network. Use this before giving the board to someone else, or if it is stuck on a network that no longer works.</small>
+<button class="secondary">Forget all saved Wi-Fi</button>
+</form>
+
 <form id="resetform" method="post"></form>
 <div class="savebar"><button type="submit" form="mainform">Save &amp; apply</button></div>
 </div></body></html>"""
@@ -390,6 +396,15 @@ def switch_wifi_route():   # not `wifi`: that name is the flightboard.wifi modul
     threading.Timer(1.5, _switch_wifi, (ssid, password)).start()  # let this response go out first
     return _render(ok=f"Switching to '{ssid}'. If this page stops responding, reconnect your phone to the same network "
                       f"and open http://{_short_host()}.local in a minute.")
+
+
+@app.post("/wifi/forget")
+def forget_wifi_route():
+    if not shutil.which("nmcli"):
+        return _render(err="Forgetting Wi-Fi needs NetworkManager (nmcli), which isn't available here.")
+    threading.Timer(1.5, wifi.forget_networks).start()  # let this response go out first
+    return _render(ok="Saved Wi-Fi networks are being deleted. This page will stop responding. In about 15 seconds the "
+                      "board's screen shows how to set up Wi-Fi from a phone.")
 
 
 def main():

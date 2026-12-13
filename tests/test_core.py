@@ -690,6 +690,18 @@ class Web(unittest.TestCase):
         self.assertEqual(c["easter"]["watch_callsigns"], ["RRR"])
         self.assertFalse(c["easter"]["milestones"])  # unticked box saves as off
 
+    def test_forget_wifi_button(self):
+        from unittest import mock
+        self.assertIn("Forget all saved Wi-Fi", self.client.get("/").data.decode())
+        with mock.patch.object(self.web.shutil, "which", return_value="/usr/bin/nmcli"), \
+                mock.patch.object(self.web.threading, "Timer") as timer:
+            r = self.client.post("/wifi/forget")
+            self.assertIn(b"being deleted", r.data)
+            timer.assert_called_once()
+            self.assertIs(timer.call_args[0][1], self.web.wifi.forget_networks)   # runs after the reply has gone out
+        with mock.patch.object(self.web.shutil, "which", return_value=None):
+            self.assertIn(b"NetworkManager", self.client.post("/wifi/forget").data)
+
     def test_long_greeting_and_weather_settings_save(self):
         long = "Happy birthday Mum! " * 8   # 160 characters: trimmed to 120
         self.client.post("/", data={"greeting": long, "temp": "F", "show_weather": "on"})
@@ -801,6 +813,29 @@ class WifiSetup(unittest.TestCase):
         self.assertEqual(mode, 0o600)  # holds a password
         self.assertEqual(self.wifi.take_join_request(), {"ssid": "Home", "password": "secret123", "hidden": True})
         self.assertIsNone(self.wifi.take_join_request())  # consumed once
+
+    def test_forget_networks_deletes_saved_wifi_and_netplan_files(self):
+        listing = "802-11-wireless:Home\n802-3-ethernet:netplan-eth0\n802-11-wireless:flightboard-setup\n802-11-wireless:netplan-wlan0-Terminus\n"
+        seen = []
+
+        def fake(*a, **k):
+            seen.append(list(a))
+            return subprocess.CompletedProcess(a, 0, listing if a[:1] == ("-t",) else "", "")
+
+        self.wifi.nmcli = fake
+        net = Path(self.tmp.name) / "netplan"
+        net.mkdir()
+        (net / "90-NM-abc.yaml").write_text("network: {}")
+        (net / "50-cloud-init.yaml").write_text("network:\n  wifis:\n    wlan0: {}\n")
+        (net / "10-ethernet.yaml").write_text("network:\n  ethernets:\n    eth0: {}\n")
+        old, self.wifi.NETPLAN_DIR = self.wifi.NETPLAN_DIR, net
+        try:
+            self.assertEqual(self.wifi.forget_networks(), 2)
+        finally:
+            self.wifi.NETPLAN_DIR = old
+        deleted = sorted(c[2] for c in seen if c[:2] == ["connection", "delete"])
+        self.assertEqual(deleted, ["Home", "netplan-wlan0-Terminus"])   # not the ethernet profile or the setup hotspot
+        self.assertEqual(sorted(f.name for f in net.iterdir()), ["10-ethernet.yaml"])
 
     def test_hotspot_asks_for_wpa2_only(self):
         seen = []

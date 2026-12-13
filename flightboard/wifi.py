@@ -170,13 +170,40 @@ def connected_to_network() -> bool:
     return out.returncode == 0 and len(lines) >= 2 and lines[0].startswith("100") and lines[1] != AP_CON
 
 
-def has_saved_networks() -> bool:
+def saved_network_names() -> list:
+    """Names of the Wi-Fi networks this board has saved (not counting its own setup hotspot)."""
     out = nmcli("-t", "-f", "TYPE,NAME", "connection", "show")
+    names = []
     for line in out.stdout.splitlines():
         parts = _split_terse(line)
         if len(parts) >= 2 and parts[0] == "802-11-wireless" and parts[1] != AP_CON:
-            return True
-    return False
+            names.append(parts[1])
+    return names
+
+
+def has_saved_networks() -> bool:
+    return bool(saved_network_names())
+
+
+NETPLAN_DIR = Path("/etc/netplan")
+
+
+def forget_networks() -> int:
+    """Delete every saved Wi-Fi network, so the board starts its setup hotspot (about 15 s later). Returns how many.
+
+    Raspberry Pi Imager on Trixie keeps the Wi-Fi it was given in /etc/netplan, and NetworkManager rebuilds its
+    profile from there on every boot, so those files go too."""
+    names = saved_network_names()
+    for name in names:
+        nmcli("connection", "delete", name)
+    try:
+        for f in NETPLAN_DIR.glob("*.yaml"):
+            if f.name.startswith("90-NM-") or "wifis:" in f.read_text():
+                f.unlink()
+    except OSError as e:
+        log.warning("could not clear the netplan Wi-Fi files: %s", e)
+    log.info("forgot %d saved Wi-Fi network(s)", len(names))
+    return len(names)
 
 
 def hotspot_in_use() -> bool:

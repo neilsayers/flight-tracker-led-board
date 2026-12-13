@@ -1,0 +1,11 @@
+[Unit]
+Description=Create SSH host keys if they are missing (cloned boards start without them)
+Before=ssh.service sshd.service
+ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+
+[Install]
+WantedBy=multi-user.target

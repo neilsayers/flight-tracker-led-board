@@ -109,6 +109,8 @@ Use the smallest card you can for the master (8-16GB), so the image is quick to 
    It's then at `http://flightboard-sam.local`.
 4. Open that address on a phone on the same Wi-Fi and set the recipient's town or postcode, units, brightness and night mode.
 
+5. If you set the unit up on your own Wi-Fi first, press **Forget all saved Wi-Fi** at the bottom of the settings page before you post it. The board then shows the hotspot instructions (about 15 seconds later), which is how the recipient will see it on first power-up. No terminal needed.
+
 Tell the recipient: if the screen shows `Waiting for Wi-Fi...`, the Wi-Fi isn't right. If it shows an address after boot, that's where the settings page lives.
 
 ### Wi-Fi setup hotspot (for people who can't use SSH)

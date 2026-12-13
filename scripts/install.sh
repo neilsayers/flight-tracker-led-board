@@ -52,6 +52,8 @@ grep -q isolcpus "$CMD" || sed -i '1 s/$/ isolcpus=domain,managed_irq,3 nohz_ful
 install -m 644 "$DEST"/deploy/flightboard-display.service /etc/systemd/system/
 install -m 644 "$DEST"/deploy/flightboard-web.service /etc/systemd/system/
 install -m 644 "$DEST"/deploy/flightboard-wifi.service /etc/systemd/system/
+# prepare-clone.sh deletes the SSH host keys; nothing else recreates them on this OS, so SSH would never start on a clone
+install -m 644 "$DEST"/deploy/flightboard-sshkeys.service /etc/systemd/system/
 
 # Setup hotspot: while it is up, answer every DNS lookup with the board's own address, so a phone's
 # "is this Wi-Fi online?" check lands on the setup page and offers to open it. Only applies to the hotspot.
@@ -59,6 +61,6 @@ mkdir -p /etc/NetworkManager/dnsmasq-shared.d
 echo 'address=/#/10.42.0.1' > /etc/NetworkManager/dnsmasq-shared.d/flightboard-captive.conf
 
 systemctl daemon-reload
-systemctl enable flightboard-display flightboard-web flightboard-wifi avahi-daemon
+systemctl enable flightboard-display flightboard-web flightboard-wifi flightboard-sshkeys avahi-daemon
 
 echo "Done. Reboot now:  sudo reboot"
