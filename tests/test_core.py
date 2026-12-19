@@ -9,7 +9,7 @@ from flightboard import config, data, easter, tracker, weather
 from flightboard.rotator import Rotator
 from flightboard.aircraft_types import friendly
 from flightboard.clock import effective_brightness
-from flightboard.render import Renderer, eta_text, fmt_alt, fmt_speed, fmt_vrate, route_line, short_airline
+from flightboard.render import Renderer, eta_text, fmt_alt, fmt_speed, fmt_vrate, route_line, short_airline, flight_label
 
 
 class Formatting(unittest.TestCase):
@@ -368,13 +368,48 @@ class Places(unittest.TestCase):
             data.lookup_postcode, data.search_places = lp, sp
 
 
+class RouteCheck(unittest.TestCase):
+    NCE_RUH = dict(origin="NCE", destination="RUH", origin_name="Nice", destination_name="Riyadh",
+                   origin_lat=43.66, origin_lon=7.22, dest_lat=24.96, dest_lon=46.70)
+    LHR_JFK = dict(origin="LHR", destination="JFK", origin_name="London Heathrow", destination_name="New York",
+                   origin_lat=51.47, origin_lon=-0.45, dest_lat=40.64, dest_lon=-73.78)
+
+    def test_route_far_from_the_plane_is_dropped(self):
+        ac = data.Aircraft(hex="a", lat=51.4, lon=-2.9, track=110, airline="Saudia", flight_iata="SV1", **self.NCE_RUH)
+        data.drop_bad_route(ac)
+        self.assertEqual((ac.route, ac.origin_name, ac.dest_lat), ("", "", None))
+        self.assertEqual((ac.airline, ac.flight_iata), ("Saudia", "SV1"))
+
+    def test_heading_must_be_towards_the_destination(self):
+        west = data.Aircraft(hex="a", lat=51.5, lon=-6.0, track=280)
+        self.assertTrue(data.route_fits(west, self.LHR_JFK))
+        west.track = 100  # flying the other way
+        self.assertFalse(data.route_fits(west, self.LHR_JFK))
+
+    def test_turns_near_the_airport_are_allowed(self):
+        departing = data.Aircraft(hex="a", lat=51.47, lon=-0.1, track=90)
+        self.assertTrue(data.route_fits(departing, self.LHR_JFK))
+
+    def test_ryanair_group_airline_comes_from_the_owner(self):
+        ac = data.Aircraft(hex="a", callsign="RYR76WL", airline="Ryanair", owner="Malta Air")
+        self.assertEqual(ac.operator, "Malta Air")
+        ac.owner = "Ryanair"
+        self.assertEqual(ac.operator, "Ryanair")
+
+    def test_flight_number_only_when_it_is_one(self):
+        ac = data.Aircraft(hex="a", callsign="BAW11", flight_iata="BA11")
+        self.assertEqual(flight_label(ac), "Flight: BA11 (BAW11)")
+        ac = data.Aircraft(hex="a", callsign="RYR9BF", flight_iata="FR9BF")
+        self.assertEqual(flight_label(ac), "Callsign: RYR9BF")
+
+
 class Rendering(unittest.TestCase):
     def test_eta_and_route_line(self):
         now = dt.datetime(2026, 1, 1, 12, 0)
         ac = data.Aircraft(hex="a", lat=51.0, lon=0.0, gs_kt=400, origin_name="London Heathrow",
                            destination_name="Paris", dest_lat=49.0, dest_lon=2.5)
         self.assertRegex(eta_text(ac, now), r"^12:\d\d$")
-        self.assertIn("(ETA: 12:", route_line(ac, now))
+        self.assertIn("at 12:", route_line(ac, now))
         ac.gs_kt = 50
         self.assertEqual(eta_text(ac, now), "")
         self.assertEqual(route_line(data.Aircraft(hex="b"), now), "Route not available")

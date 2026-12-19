@@ -40,6 +40,9 @@ ROUTE_TTL = 3600  # callsigns get reused for different destinations, so keep a l
 ROUTE_MISS_TTL = 10 * 60
 
 
+RYANAIR_GROUP = ("Malta Air", "Lauda Europe", "Buzz")
+
+
 @dataclass
 class Aircraft:
     hex: str
@@ -62,6 +65,7 @@ class Aircraft:
     # filled in from adsbdb
     airline: str = ""
     airline_icao: str = ""
+    flight_iata: str = ""    # the airline's flight number as printed on tickets, e.g. "BA11"
     origin: str = ""
     destination: str = ""
     origin_name: str = ""
@@ -88,6 +92,9 @@ class Aircraft:
     @property
     def operator(self) -> str:
         """Best name for who flies it: airline from the route database, else known operator by callsign, else owner."""
+        # Ryanair's sister airlines fly under its RYR callsigns, so go by who the aircraft is registered to
+        if self.airline_prefix == "RYR" and self.owner in RYANAIR_GROUP:
+            return self.owner
         op = self.airline or OPERATORS.get(self.airline_prefix, "") or role_label(self.owner)
         if not op and self.is_military:
             op = "Military"
@@ -199,13 +206,50 @@ def fetch_nearby(lat: float, lon: float, radius_nm: float) -> Optional[list[Airc
     return None
 
 
-ROUTE_FIELDS = ("airline", "airline_icao", "origin", "destination", "origin_name", "destination_name",
+ROUTE_FIELDS = ("airline", "airline_icao", "flight_iata", "origin", "destination", "origin_name", "destination_name",
                 "dest_lat", "dest_lon", "origin_lat", "origin_lon")
 
 
 def copy_route(src: "Aircraft", dst: "Aircraft") -> None:
     for f in ROUTE_FIELDS + ("type_full", "owner"):
         setattr(dst, f, getattr(src, f))
+
+
+DETOUR_MIN_NM = 100       # how far off the direct path a plane may be on a short route...
+DETOUR_FRACTION = 0.15    # ...and on a long one, as a share of the route's length
+HEADING_CHECK_NM = 150    # nearer an airport than this, planes turn every which way (departures, holding, approach)
+MAX_OFF_COURSE_DEG = 100
+
+
+def bearing_deg(lat1, lon1, lat2, lon2) -> float:
+    """Initial great-circle bearing from point 1 to point 2, degrees clockwise from north."""
+    p1, p2, dl = math.radians(lat1), math.radians(lat2), math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return math.degrees(math.atan2(y, x)) % 360
+
+
+def route_fits(ac: "Aircraft", info: dict) -> bool:
+    """Could this plane, here and pointing this way, be flying this route? The route database goes by callsign
+    and is often out of date. True when there isn't enough information to tell."""
+    olat, olon, dlat, dlon = (info.get(k) for k in ("origin_lat", "origin_lon", "dest_lat", "dest_lon"))
+    if None in (olat, olon, dlat, dlon):
+        return True
+    direct = haversine_nm(olat, olon, dlat, dlon)
+    flown, left = haversine_nm(olat, olon, ac.lat, ac.lon), haversine_nm(ac.lat, ac.lon, dlat, dlon)
+    if flown + left - direct > max(DETOUR_MIN_NM, DETOUR_FRACTION * direct):
+        return False
+    if ac.track is None or ac.on_ground or min(flown, left) < HEADING_CHECK_NM:
+        return True
+    off = abs((ac.track - bearing_deg(ac.lat, ac.lon, dlat, dlon) + 180) % 360 - 180)
+    return off <= MAX_OFF_COURSE_DEG
+
+
+def drop_bad_route(ac: "Aircraft") -> None:
+    """Forget the airports if they no longer fit where the plane is. The airline and flight number stay."""
+    if ac.route and not route_fits(ac, {k: getattr(ac, k) for k in ROUTE_FIELDS}):
+        ac.origin = ac.destination = ac.origin_name = ac.destination_name = ""
+        ac.origin_lat = ac.origin_lon = ac.dest_lat = ac.dest_lon = None
 
 
 def airport_name(ap: dict) -> str:
@@ -235,6 +279,7 @@ class RouteLookup:
         ac.airline_icao = info.get("airline_icao", "")
         for f in ROUTE_FIELDS:
             setattr(ac, f, info.get(f, getattr(ac, f)))
+        drop_bad_route(ac)
         return ac
 
     def _lookup(self, callsign: str) -> dict:
@@ -273,6 +318,7 @@ def parse_route(data) -> dict:
     orig = fr.get("origin") or {}
     return {
         "callsign_icao": fr.get("callsign_icao") or "",
+        "flight_iata": fr.get("callsign_iata") or "",
         "origin_lat": _num(orig.get("latitude")),
         "origin_lon": _num(orig.get("longitude")),
         "origin_name": airport_name(fr.get("origin") or {}),

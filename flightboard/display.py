@@ -133,6 +133,7 @@ class Fetcher(threading.Thread):
         if chosen:
             if current and current.hex == chosen.hex:  # keep enrichment, take fresh telemetry
                 data.copy_route(current, chosen)
+                data.drop_bad_route(chosen)  # it has moved since the route was looked up
                 if not chosen.route:
                     self.routes.enrich(chosen)
                 if not chosen.type_full:

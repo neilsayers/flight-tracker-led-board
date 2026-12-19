@@ -5,6 +5,7 @@ import colorsys
 import datetime as dt
 import hashlib
 import math
+import re
 import unicodedata
 from pathlib import Path
 from typing import Optional
@@ -117,13 +118,34 @@ def eta_text(ac: Aircraft, now: dt.datetime) -> str:
     return (now + dt.timedelta(hours=hours)).strftime("%H:%M")
 
 
+def dep_text(ac: Aircraft, now: dt.datetime) -> str:
+    """Rough take-off time (board's local time). The free data has no schedules, so this works back from the distance
+    flown at a typical cruise speed, plus a few minutes for the slower climb."""
+    if ac.on_ground or ac.origin_lat is None or ac.origin_lon is None:
+        return ""
+    cruise = ac.gs_kt if ac.gs_kt and ac.gs_kt >= 350 else (250 if ac.kind == "prop" else 430)
+    hours = haversine_nm(ac.origin_lat, ac.origin_lon, ac.lat, ac.lon) / cruise + 0.1
+    return (now - dt.timedelta(hours=hours)).strftime("%H:%M")
+
+
+def flight_label(ac: Aircraft) -> str:
+    """'Flight: BA11 (BAW11)'. Callsigns ending in letters (RYR9BF) aren't flight numbers, so only the callsign then."""
+    number = ac.flight_iata
+    if re.fullmatch(r"[A-Z0-9]{2}\d{1,4}", number) and ac.callsign:
+        return f"Flight: {number} ({ac.callsign})"
+    return f"Callsign: {ac.callsign}" if ac.callsign else ""
+
+
 def route_line(ac: Aircraft, now: dt.datetime) -> str:
     if not (ac.origin_name and ac.destination_name):
         if ac.owner:
             return f"{ac.owner} ({ac.registration})" if ac.registration else ac.owner
         return "Route not available"
-    eta = eta_text(ac, now)
-    return f"Dep: {ac.origin_name}, Dest: {ac.destination_name}" + (f" (ETA: {eta})" if eta else "")
+    dep, eta = dep_text(ac, now), eta_text(ac, now)
+    flight = flight_label(ac)
+    return (f"Dep: {ac.origin or ac.origin_name}" + (f" at {dep}" if dep else "")
+            + f", Dest: {ac.destination or ac.destination_name}" + (f" at {eta}" if eta else "")
+            + (f", {flight}" if flight else ""))
 
 
 def _dist(nm: float, speed_unit: str) -> str:
@@ -250,9 +272,20 @@ class Renderer:
         sd.text((full + gap, 0), text, font=font, fill=fill)
         img.paste(strip.crop((off, 0, off + width, 10)), (int(xy[0]), int(xy[1])))
 
-    def _top_rows(self, img, airline: str, ident_route: str, atype: str, t: float):
-        """The three text rows beside the logo. Names (rows 1 and 3) keep the big font and scroll when too long;
-        the flight/route row shrinks to fit instead, so the airport codes stay readable without scrolling."""
+    def _top_rows(self, img, ac: Aircraft, airline: str, ident: str, atype: str, t: float):
+        """The text rows beside the logo: airline, origin, destination, then the type in smaller print. Long names
+        scroll. With no known route there are three rows instead: airline, flight (or registration) and type."""
+        if ac.origin_name and ac.destination_name:
+            self._text(img, (TEXT_X, 1), airline, self.f6, WHITE, TEXT_W, t)
+            # small labels, so the names keep as much width as possible
+            draw = ImageDraw.Draw(img)
+            x = TEXT_X + int(self.f4.getlength("DEST:")) + 1
+            for y, label, name, colour in ((12, "DEP:", ac.origin_name, CYAN), (23, "DEST:", ac.destination_name, GOLD)):
+                draw.text((TEXT_X, y + 3), label, font=self.f4, fill=colour)
+                self._text(img, (x, y), name, self.f6, colour, W - x, t)
+            self._text(img, (TEXT_X, 36), atype, self.f5, WHITE, TEXT_W, t)
+            return
+        ident_route = f"{ident} {ac.route}" if ac.route else ident
         self._text(img, (TEXT_X, 2), airline, self.f6, WHITE, TEXT_W, t)
         self._text(img, (TEXT_X, 17), ident_route, self._fit(ident_route, TEXT_W, [self.f6, self.f5, self.f4]), WHITE, TEXT_W, t)
         self._text(img, (TEXT_X, 32), atype, self.f6, WHITE, TEXT_W, t)
@@ -341,9 +374,7 @@ class Renderer:
 
         airline = airline_row(ac)
         ident = ac.callsign or ac.registration or ac.hex.upper()
-        ident_route = f"{ident} {ac.route}" if ac.route else ident
-        atype = type_row(ac)
-        self._top_rows(img, airline, ident_route, atype, t)
+        self._top_rows(img, ac, airline, ident, type_row(ac), t)
 
         d.line((0, 46, W - 1, 46), fill=(35, 35, 35))
         line = route_line(ac, now)
@@ -365,10 +396,10 @@ class Renderer:
         img.paste(self.logo(ac, t), (1, 0))
         airline = airline_row(ac)
         ident = ac.callsign or trk.flight
-        ident_route = f"{ident} {ac.route}" if ac.route else ident
-        self._top_rows(img, airline, ident_route, type_row(ac), t)
+        self._top_rows(img, ac, airline, ident, type_row(ac), t)
         landed = trk.phase == "landed"
-        self._text(img, (1, 46), track_line(ac, trk, cfg.get("units", {})), self.f5, GREEN if landed else WHITE, W - 2, t, speed=26.0)
+        status = " | ".join(b for b in (track_line(ac, trk, cfg.get("units", {})), flight_label(ac)) if b)
+        self._text(img, (1, 46), status, self.f5, GREEN if landed else WHITE, W - 2, t, speed=26.0)
         alt_spd, _ = data_lines(ac, cfg.get("units", {}))
         d.text((1, 54), alt_spd, font=self._fit(alt_spd, W - 2, [self.f5, self.f4]), fill=DATA)
         frac = 1.0 if landed else (trk.progress or 0.0)

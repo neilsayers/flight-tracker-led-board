@@ -8,7 +8,7 @@ A little LED sign that shows the aircraft flying over your house. It picks up th
 
 ## What it does
 
-- **Nearby aircraft:** logo, airline, flight number and route, aircraft type, departure and destination with an ETA, altitude and speed. It rotates through the nearest few, every 10, 20 or 30 seconds.
+- **Nearby aircraft:** logo, airline, where it's from and going to, aircraft type, airport codes with estimated departure and arrival times, the flight number, altitude and speed. A route that doesn't fit where the plane is or which way it's heading is left out. It rotates through the nearest few, every 10, 20 or 30 seconds.
 - **Track a flight:** type a flight number such as `BA11` and the board follows it from take-off to landing, with a progress bar along the bottom.
 - **Knows what it's looking at:** helicopters, gliders, balloons, airships, drones, private jets, light planes and fighters each get their own icon. Military aircraft are green with an emblem, and police, coastguard and air ambulance helicopters are labelled.
 - **Personal touches:** a greeting, "Good morning, Sam", birthday, Christmas, Mother's Day and Father's Day messages, gold alerts for rare aircraft like the A380, and a "You've spotted 100 planes!" milestone counter.
